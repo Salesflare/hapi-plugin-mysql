@@ -368,6 +368,79 @@ describe('Hapi MySQL', () => {
         });
     });
 
+    describe('Request lifecycle', () => {
+
+        it('Releases a connection acquired after the request already completed', async () => {
+
+            const options = Hoek.clone(internals.dbOptions);
+            options.connectionLimit = 1;
+
+            const server = Hapi.Server();
+
+            await server.register({
+                plugin: require('..'),
+                options
+            });
+
+            let laterExtCalls = 0;
+
+            server.route([{
+                method: 'GET',
+                path: '/timeout',
+                options: {
+                    timeout: { server: 50 },
+                    ext: {
+                        onPreAuth: {
+                            method: (request, h) => {
+
+                                laterExtCalls++;
+                                return h.continue;
+                            }
+                        }
+                    },
+                    handler: () => 'ok'
+                }
+            }, {
+                method: 'GET',
+                path: '/test',
+                handler: internals.selectHandler
+            }]);
+
+            const lateAcquireLogs = [];
+            const lateAcquireLogged = new Promise((resolve) => {
+
+                server.events.on({ name: 'log', channels: 'app' }, (event, tags) => {
+
+                    if (tags['late-acquire']) {
+                        lateAcquireLogs.push(event);
+                        resolve();
+                    }
+                });
+            });
+
+            // Occupy the only connection so the request has to queue
+            const held = await server.getConnection();
+
+            // Request times out (503) while still waiting for a connection
+            const timedOut = await server.inject('/timeout');
+            expect(timedOut.statusCode, 'status code').to.equal(503);
+
+            // Free the slot: the queued acquire now completes for a finished request
+            held.release();
+            await lateAcquireLogged;
+
+            expect(lateAcquireLogs.length, 'late-acquire logs').to.equal(1);
+            expect(laterExtCalls, 'later onPreAuth extension calls').to.equal(0);
+
+            // The single slot must be available again
+            const res = await server.inject('/test');
+            expect(res.statusCode, 'status code').to.equal(200);
+            expect(lateAcquireLogs.length, 'late-acquire logs').to.equal(1);
+
+            return server.stop();
+        });
+    });
+
     describe('Extras', () => {
 
         it('Exposes getDb on the server', async () => {
