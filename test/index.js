@@ -382,11 +382,22 @@ describe('Hapi MySQL', () => {
                 options
             });
 
+            let laterExtCalls = 0;
+
             server.route([{
                 method: 'GET',
                 path: '/timeout',
                 options: {
                     timeout: { server: 50 },
+                    ext: {
+                        onPreAuth: {
+                            method: (request, h) => {
+
+                                laterExtCalls++;
+                                return h.continue;
+                            }
+                        }
+                    },
                     handler: () => 'ok'
                 }
             }, {
@@ -419,6 +430,7 @@ describe('Hapi MySQL', () => {
             await lateAcquireLogged;
 
             expect(lateAcquireLogs.length, 'late-acquire logs').to.equal(1);
+            expect(laterExtCalls, 'later onPreAuth extension calls').to.equal(0);
 
             // The single slot must be available again
             const res = await server.inject('/test');
